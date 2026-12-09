@@ -19,12 +19,6 @@
 #define SEAM_HAVE_AVX2 1
 #endif
 
-// AVX-512 intrinsics (16 floats per vector). Compiling with -mavx512f also
-// defines __AVX2__, so the include above already covers this.
-#if defined(__AVX512F__)
-#define SEAM_HAVE_AVX512 1
-#endif
-
 // ============================================================
 // Runtime mode selection.
 // Set environment variable SEAM_SCALAR=1 to force scalar mode.
@@ -107,10 +101,9 @@ static VerticalSeam find_min_vertical_seam_scalar(const EnergyMap& energy) {
 // Fills row[a..b] (inclusive, 0 <= a <= b < w) of a DP row:
 //   row[x] = energy[x] + min(prev[x-1], prev[x], prev[x+1])
 // The boundary cells x=0 and x=w-1 have only two neighbors.
-// The interior [max(a,1), min(b,w-2)] is vectorized with the best
-// available ISA (AVX-512 > AVX2 > scalar); boundaries and the tail are
-// scalar. dp[y][x] depends only on row y-1, so all x values in a row
-// can be computed in parallel.
+// The interior [max(a,1), min(b,w-2)] is vectorized with AVX2 when
+// available; boundaries and the tail are scalar. dp[y][x] depends only
+// on row y-1, so all x values in a row can be computed in parallel.
 // ============================================================
 static void dp_fill_row_range(float* row, const float* prev_row,
                               const float* energy_row, int w, int a, int b) {
@@ -127,19 +120,7 @@ static void dp_fill_row_range(float* row, const float* prev_row,
     // Vectorized interior: x in [max(a,1), min(b, w-2)].
     int x = a > 0 ? a : 1;
     const int m_hi = b < w - 1 ? b : w - 2;
-#if defined(SEAM_HAVE_AVX512)
-    for (; x + 15 <= m_hi; x += 16) {
-        __m512 prev_left  = _mm512_loadu_ps(prev_row + x - 1);
-        __m512 prev_mid   = _mm512_loadu_ps(prev_row + x);
-        __m512 prev_right = _mm512_loadu_ps(prev_row + x + 1);
-
-        __m512 min_lr = _mm512_min_ps(prev_left, prev_mid);
-        __m512 min_best = _mm512_min_ps(min_lr, prev_right);
-
-        __m512 energy_val = _mm512_loadu_ps(energy_row + x);
-        _mm512_storeu_ps(row + x, _mm512_add_ps(energy_val, min_best));
-    }
-#elif defined(SEAM_HAVE_AVX2)
+#if defined(SEAM_HAVE_AVX2)
     for (; x + 7 <= m_hi; x += 8) {
         // Load 8 consecutive values from previous row at offsets -1, 0, +1
         __m256 prev_left  = _mm256_loadu_ps(prev_row + x - 1);
@@ -248,11 +229,11 @@ static VerticalSeam dp_find_seam(const std::vector<float>& dp, int stride,
 
 // ============================================================
 // Optimized find_min_vertical_seam: fills a persistent DP table
-// (flat array, best available ISA) and extracts the seam. The
+// (flat array, AVX2 when available) and extracts the seam. The
 // incremental variant used by shrink_width reuses the same
 // dp_fill_row_range / dp_find_seam building blocks.
 // ============================================================
-#if defined(SEAM_HAVE_AVX512) || defined(SEAM_HAVE_AVX2)
+#if defined(SEAM_HAVE_AVX2)
 static VerticalSeam find_min_vertical_seam_full(const EnergyMap& energy) {
     int w = energy.width;
     int h = energy.height;
@@ -273,17 +254,16 @@ static VerticalSeam find_min_vertical_seam_full(const EnergyMap& energy) {
 
     return dp_find_seam(dp_all, w, w, h);
 }
-#endif  // SEAM_HAVE_AVX512 || SEAM_HAVE_AVX2
+#endif  // SEAM_HAVE_AVX2
 
 // ============================================================
 // Public interface: dispatches to scalar or SIMD version
 // based on SEAM_SCALAR environment variable.
-// Priority: AVX-512 > AVX2 > scalar (selected at compile time
-// inside dp_fill_row_range).
+// AVX2 is selected at compile time inside dp_fill_row_range.
 // ============================================================
 VerticalSeam find_min_vertical_seam(const EnergyMap& energy) {
     ensure_mode_initialized();
-#if defined(SEAM_HAVE_AVX512) || defined(SEAM_HAVE_AVX2)
+#if defined(SEAM_HAVE_AVX2)
     if (!g_use_scalar) {
         return find_min_vertical_seam_full(energy);
     }

@@ -16,7 +16,7 @@ of progressive optimizations:
    row changes; the rest is a one-column shift (~1.25× on top)
 
 AVX-512 was also implemented and measured: it is **neutral** on this machine
-(see below) and is folded into the same unified code path.
+(see below), so the final code uses **AVX2** as the only SIMD path.
 
 The scalar baseline is preserved and selectable at runtime (`SEAM_SCALAR=1`)
 for comparison. All modes produce **byte-for-byte identical** output.
@@ -164,11 +164,12 @@ function was deleted in favor of a single unified dispatch.
 Measured effect on the AVX2 build: wall ~136 ms → ~99 ms; per-call DP fill at
 1000×1000 dropped from ~0.181 ms to ~0.103 ms.
 
-**AVX-512 verdict:** on this Zen 5 machine (Ryzen AI 7 350) 512-bit ops are
-double-pumped, and this DP is bandwidth-bound, so AVX-512 measured **neutral**
-(interleaved 15 runs: AVX-512 med = 100 ms vs AVX2 med = 98 ms). It is kept in
-the unified path because it costs nothing and helps on machines with native
-512-bit datapaths.
+**AVX-512 verdict:** an AVX-512 version of the row fill was implemented and
+measured against AVX2 (interleaved 15 runs: AVX-512 med = 100 ms vs AVX2
+med = 98 ms — neutral). Widening the vector from 8 to 16 floats halves the
+instruction count but not the memory traffic, and this DP is memory-bound
+with a short (bandwidth-limited) inner loop, so the wider ISA buys nothing.
+The AVX-512 path was therefore **removed**; AVX2 is the only SIMD path.
 
 ### Stage 6: Incremental DP — localized band updates (~1.25×)
 
@@ -215,7 +216,6 @@ unlocked the larger speedup.
 ```bash
 g++ -Wall -Wextra -O2 -std=c++17 -mavx2 -fopenmp -I include \
     -o seam_carve src/main.cpp src/image.cpp src/energy.cpp src/seam.cpp src/carver.cpp
-# add -mavx512f for the AVX-512 path (auto-selected when supported)
 ```
 
 ### Run optimized (default)
@@ -256,9 +256,8 @@ the `_OPENMP` guards exclude the pragmas. The algorithmic optimizations
 1. **Student B:** parallelizing `compute_energy()` in `energy.cpp` would only
    help the one initial call now (~a few ms); the per-removal cost is already
    incremental.
-2. **AVX-512:** resolved — measured neutral on this Zen 5 machine (512-bit ops
-   are double-pumped and the DP is bandwidth-bound); it is kept in the unified
-   compile-time-selected path at no cost.
+2. **AVX-512:** resolved — measured neutral (memory-bound DP, short inner
+   loop); the path was removed and the final code is AVX2-only.
 3. **Incremental DP:** done (stage 6) — the DP table is now maintained
    incrementally with per-row band updates + a one-column shift.
 4. Further gains would require attacking the remaining per-row `memmove` /
